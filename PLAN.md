@@ -66,6 +66,11 @@ Deviations forced by the free budget (Kaggle T4, no bf16, sessions ≤ 12 h):
 Two seeds (0 and 1: data order and LoRA init) on the two T4s, same data. Each adapter is merged and
 evaluated with the step-1 protocol on ScreenSpot-v2 (all 1,272) and the same Pro subset.
 
+Order: the full step-2 kernel was started while the step-1 kernel was still running (Kaggle only
+returns a kernel's files when it ends), i.e. before the ZonUI-3B protocol check came back. If that check
+fails, the saved adapters are re-evaluated with the corrected protocol; if the cause also touches the
+training targets (resize or coordinate maths), step 2 is rerun.
+
 Reported: accuracy per seed with bootstrap 95% intervals, the paired difference against `base_zonui`
 (same instructions, bootstrap over instructions), per-split accuracy, parse-failure rate, training
 loss curve, samples seen, peak GPU memory. A gain is called real only if both seeds' paired
