@@ -43,6 +43,30 @@ def build_messages(image, elements: list[dict], w: int, h: int, min_px: int, max
     return msgs
 
 
+class KeepHead:
+    """Wraps lm_head so it only projects the hidden states at `idx` (answer positions).
+
+    transformers 4.51's Qwen2.5-VL forward has no logits_to_keep; slicing before the head keeps the
+    [sequence x 151,936] logits tensor out of memory.
+    """
+
+    def __new__(cls, head):
+        import torch
+
+        class _KeepHead(torch.nn.Module):
+            def __init__(self, head):
+                super().__init__()
+                self.head = head
+                self.idx = None
+
+            def forward(self, h):
+                if self.idx is not None:
+                    h = h[:, self.idx]
+                return self.head(h)
+
+        return _KeepHead(head)
+
+
 def answer_mask(input_ids, tok) -> list[int]:
     """1 on assistant answer tokens (incl. the closing <|im_end|>), else 0."""
     ids = input_ids.tolist()
@@ -100,6 +124,8 @@ def main() -> None:
                                                                attn_implementation="sdpa", device_map="cuda:0")
     proc = AutoProcessor.from_pretrained(a.model, min_pixels=min_px, max_pixels=max_px)
     tok = proc.tokenizer
+    model.lm_head = KeepHead(model.lm_head)
+    head = model.lm_head
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
     cfg = LoraConfig(r=a.lora_r, lora_alpha=a.lora_alpha, lora_dropout=0.05, bias="none",
@@ -151,11 +177,11 @@ def main() -> None:
             continue
         keep_t = torch.tensor(keep, device="cuda:0")
         targets = inp.input_ids[0, keep_t + 1]
+        head.idx = keep_t
         with torch.autocast("cuda", dtype=torch.float16):
-            outp = model(**inp, logits_to_keep=keep_t, use_cache=False)
+            outp = model(**inp, use_cache=False)
         logits = outp.logits[0].float()
-        if logits.shape[0] != len(keep):  # fallback: full logits were returned
-            logits = logits[keep_t]
+        assert logits.shape[0] == len(keep), logits.shape
         loss = torch.nn.functional.cross_entropy(logits, targets)
         scaler.scale(loss / a.accum).backward()
         run_loss += loss.item() * len(keep)
@@ -178,6 +204,7 @@ def main() -> None:
             log.flush()
             print(json.dumps(rec), flush=True)
             run_loss, run_tok = 0.0, 0
+    head.idx = None
     model.save_pretrained(out / "adapter")
     json.dump({"steps": step, "seen": seen, "skipped": skipped, "minutes": round((time.time() - t0) / 60, 1),
                "rows": len(rows), "seed": a.seed, "num_turn": a.num_turn, "lr": a.lr, "accum": a.accum,

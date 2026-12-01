@@ -54,9 +54,11 @@ def prepare_train() -> dict:
         meta = "metadata/hf_train.json" if "metadata/hf_train.json" in metas else metas[0]
         items = json.load(open(hf_hub_download(repo, meta, repo_type="dataset")))
         items = [it for it in items if it.get("element") and it.get("img_url")]
-        pick = rng.sample(items, min(PER_SOURCE, len(items)))
+        # balanced sources (ZonUI samples each source equally): a small pool is drawn with replacement,
+        # each visit then gets its own random subset of that screenshot's elements
+        pick = rng.sample(items, PER_SOURCE) if len(items) >= PER_SOURCE else rng.choices(items, k=PER_SOURCE)
         local = Path(snapshot_download(repo, repo_type="dataset", max_workers=16,
-                                       allow_patterns=[f"images/{it['img_url']}" for it in pick]))
+                                       allow_patterns=sorted({f"images/{it['img_url']}" for it in pick})))
         kept = 0
         for it in pick:
             p = local / "images" / it["img_url"]
