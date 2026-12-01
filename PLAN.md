@@ -44,23 +44,48 @@ Protocol check: ZonUI-3B reports 86.4 on ScreenSpot-v2. If `zonui_zonui` lands m
 away, the protocol differs from theirs (prompt, resize, parsing or dtype) and is fixed before step 2.
 Deviation known in advance: fp16 on T4 instead of their bf16 on an RTX 4090.
 
-## Step 2 — LoRA SFT (to be fixed before its run)
+## Step 2 — LoRA SFT (fixed 2026-12-01, before the full run; a 16-image smoke run came first)
 
-Follow ZonUI-3B stage 1: LoRA r 8, alpha 16, lr 1e-4, batch 1 with gradient accumulation, 256–1280
-visual tokens, data from their released 8k sets (UGround-V1-8k, ShowUI-web-8k, AMEX-8k). Their full
-schedule (12 × 122 steps × 48 accumulation, two stages, ≤ 48 h on a 4090) does not fit the free
-budget; the reduced schedule, data size and stopping rule are fixed here before the run.
+Recipe from ZonUI-3B stage 1 (`stage1.sh`, `data/dset_shared_grounding.py`), kept where the T4 allows:
+- base `Qwen/Qwen2.5-VL-3B-Instruct`, LoRA r 8, alpha 16 (dropout 0.05) on the language model's
+  attention and MLP projections; vision tower frozen;
+- one screenshot per sample, up to 30 of its elements as consecutive user/assistant turns
+  ("multi-turn streaming"); the first turn carries the same system text and image as the eval prompt;
+- answer = the element's point in absolute pixels of the resized image, e.g. `[412, 233]`; loss on
+  answer tokens only; 256–1280 visual tokens; lr 1e-4 with warm-up then cosine decay; batch 1.
 
+Deviations forced by the free budget (Kaggle T4, no bf16, sessions ≤ 12 h):
+- data: 750 screenshots from each of four ZonUI sources, seed 0 — ShowUI-desktop, ShowUI-web-8k,
+  AMEX-8k (mobile), UGround-V1-8k (mixed) — i.e. their stage-1 and stage-2 sources in one stage,
+  3,000 screenshots against their ~70k sample-visits per stage;
+- gradient accumulation 16 instead of 48 (≈190 optimizer steps for one pass);
+- fp16 weights with fp32 LoRA parameters and a gradient scaler instead of bf16; logits only at answer
+  positions;
+- stop at one pass over the 3,000 screenshots or 210 minutes, whichever comes first.
+
+Two seeds (0 and 1: data order and LoRA init) on the two T4s, same data. Each adapter is merged and
+evaluated with the step-1 protocol on ScreenSpot-v2 (all 1,272) and the same Pro subset.
+
+Reported: accuracy per seed with bootstrap 95% intervals, the paired difference against `base_zonui`
+(same instructions, bootstrap over instructions), per-split accuracy, parse-failure rate, training
+loss curve, samples seen, peak GPU memory. A gain is called real only if both seeds' paired
+intervals exclude 0.
 ## Step 3 — GRPO with a rule reward (to be fixed before its run)
 
 Reward = point inside the box (+ format). Implementation: an existing open GRPO trainer for VLMs
 (TRL `GRPOTrainer`, VLM-R1 / GUI-R1 recipes, or mlx-vlm's GRPO if it fits the Mac's limits).
 
-## Step 4 — quantization (to be fixed before its run)
+## Step 4 — quantization (fixed 2026-12-01 before the run)
 
-4-bit weights (MLX on the Mac; AWQ/GPTQ if a GPU path is available): accuracy drop on a fixed
-subset, latency and peak memory.
-
+On the Mac with MLX (`sgv/mlx_eval.py`), under the machine limits (MLX memory limit 16 GB, cache limit
+1 GB, batch 1, `nice -n 15 taskpolicy -b`, one GPU job at a time):
+- data: a fixed ScreenSpot-v2 subset, 20 instructions from each of the 6 splits, seed 0 (120);
+- same prompt layout and resize rule as the transformers runs (the screenshot is resized with
+  smart_resize before the processor, so answers are in resized pixels and mapped back the same way);
+- models: `mlx-community/Qwen2.5-VL-3B-Instruct-bf16` and `-4bit` first (method check), then the
+  step-2/3 model merged and converted to bf16 and 4-bit;
+- reported: accuracy (bootstrap 95%), paired 4-bit − bf16 difference, median seconds per answer,
+  prompt and generation tokens/s, peak MLX memory.
 ## Step 5 — reward reliability (to be fixed before its run)
 
 How often the point-in-box reward disagrees with a stricter check and with a VLM judge, and what

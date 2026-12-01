@@ -26,6 +26,7 @@ def main() -> None:
     ap.add_argument("--max-new-tokens", type=int, default=64)
     ap.add_argument("--deadline", type=float, default=0.0)
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--adapter", default="", help="LoRA adapter dir, merged into the base before eval")
     a = ap.parse_args()
 
     import torch
@@ -50,6 +51,10 @@ def main() -> None:
     t_load = time.time()
     model = Qwen2_5_VLForConditionalGeneration.from_pretrained(a.model, torch_dtype=dtype, attn_implementation="sdpa",
                                                                device_map="cuda:0").eval()
+    if a.adapter:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, a.adapter).merge_and_unload().eval()
     proc = AutoProcessor.from_pretrained(a.processor, min_pixels=min_px, max_pixels=max_px)
     load_s = time.time() - t_load
 
@@ -82,7 +87,7 @@ def main() -> None:
 
     preds = [done[r["uid"]] for r in rows if r["uid"] in done]
     s = summarize(preds)
-    s.update({"model": a.model, "prompt": a.prompt, "data": a.data, "dtype": a.dtype, "n_rows": len(rows),
+    s.update({"model": a.model, "adapter": a.adapter, "prompt": a.prompt, "data": a.data, "dtype": a.dtype, "n_rows": len(rows),
               "complete": len(preds) == len(rows), "load_seconds": round(load_s, 1),
               "max_visual_tokens": MAX_TOKENS, "min_visual_tokens": MIN_TOKENS})
     json.dump(s, open(out / "summary.json", "w"), indent=1)
